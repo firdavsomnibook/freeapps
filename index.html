@@ -19,6 +19,7 @@
    PREMIUM RESET & TOKENS (Light & Dark Mode)
    ============================================================ */
 *, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body { margin: 0; padding: 0; }
 html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; }
 
@@ -138,12 +139,12 @@ body.dark-mode .nav { background: rgba(30,30,30,.85); }
   position: absolute; left: 16px; top: 50%; transform: translateY(-50%);
   color: var(--muted); pointer-events: none;
 }
-.search-box input {
+.search-box input[type="text"] {
   width: 100%; padding: 14px 16px 14px 44px; font-size: 15px; font-family: inherit;
   background: var(--card-bg); color: var(--ink); border: 1px solid var(--line); border-radius: 99px;
   outline: none; transition: all 0.2s; box-shadow: var(--shadow-sm);
 }
-.search-box input:focus {
+.search-box input[type="text"]:focus {
   border-color: var(--green); box-shadow: 0 0 0 4px rgba(100,153,64,.1);
 }
 
@@ -257,12 +258,29 @@ body.dark-mode .nav { background: rgba(30,30,30,.85); }
    STEALTH BUTTON
    ============================================================ */
 #stealth {
-  position: fixed; right: 12px; bottom: 12px;
-  width: 30px; height: 30px; padding: 0; border: 0; border-radius: 50%;
-  background: #000; opacity: 0.03; cursor: pointer;
-  z-index: 2147483647; transition: opacity 0.3s; outline: none;
+  position: fixed;
+  left: max(6px, env(safe-area-inset-left));
+  top: max(6px, env(safe-area-inset-top));
+  width: 28px; height: 28px; padding: 0; border: 0; border-radius: 50%;
+  display: grid; place-items: center;
+  color: var(--ink); background: transparent; opacity: 0.18; cursor: pointer;
+  z-index: 81; transition: opacity 0.2s, background 0.2s;
 }
-#stealth:hover, #stealth:focus-visible { opacity: 0.4; }
+#stealth:hover { opacity: 0.7; background: var(--soft); }
+#stealth:focus-visible {
+  opacity: 1; background: var(--soft);
+  outline: 2px solid var(--green); outline-offset: 2px;
+}
+body.app-mode #stealth { display: none; }
+@media (max-width: 650px) {
+  .nav-inner { padding-left: 44px; padding-right: 12px; gap: 10px; }
+  .nav-links { gap: 8px; }
+  .nav-links > a { display: none; }
+}
+@media (max-width: 480px) {
+  .btn-nav-download { padding: 12px; }
+  .install-label { display: none; }
+}
 
 /* ============================================================
    MODALS & UI (Premium)
@@ -270,10 +288,10 @@ body.dark-mode .nav { background: rgba(30,30,30,.85); }
 .modal-backdrop {
   position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
   padding: 20px; background: rgba(0,0,0,.55); backdrop-filter: blur(8px);
-  opacity: 0; pointer-events: none; transition: opacity 0.25s; overflow-y: auto;
+  opacity: 0; visibility: hidden; pointer-events: none; transition: opacity 0.25s; overflow-y: auto;
   z-index: 9000;
 }
-.modal-backdrop.show { opacity: 1; pointer-events: auto; }
+.modal-backdrop.show { opacity: 1; visibility: visible; pointer-events: auto; }
 #adminBackdrop { z-index: 9500; }
 #deleteBackdrop { z-index: 9800; }
 
@@ -304,12 +322,12 @@ body.dark-mode .nav { background: rgba(30,30,30,.85); }
 .field { display: block; margin-top: 24px; }
 .field > span { display: block; font-size: 13px; font-weight: 700; margin-bottom: 8px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px;}
 
-input[type="text"], input[type="password"] {
+input[type="text"], input[type="password"], input[type="email"] {
   width: 100%; padding: 16px; font-size: 16px; font-family: inherit;
   background: var(--soft); color: var(--ink); border: 2px solid transparent; border-radius: 14px;
   outline: none; transition: all 0.2s;
 }
-input[type="text"]:focus, input[type="password"]:focus {
+input[type="text"]:focus, input[type="password"]:focus, input[type="email"]:focus {
   border-color: var(--green); background: var(--card-bg); box-shadow: 0 0 0 4px rgba(100,153,64,.1);
 }
 
@@ -423,16 +441,15 @@ input[type="text"]:focus, input[type="password"]:focus {
       <nav class="nav-links">
         <a href="#">Apps</a>
         <a href="#">Games</a>
-        <button class="btn ghost" onclick="openStealthPass()" type="button">Admin</button>
         <button class="btn-icon" id="themeToggle" onclick="toggleTheme()" title="Toggle Dark Mode">🌙</button>
-        <button class="btn-nav-download" id="btnGlobalInstall" type="button">
+        <button class="btn-nav-download" id="btnGlobalInstall" type="button" aria-label="Ilovani o‘rnatish">
           <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
             <rect x="0" y="0" width="7" height="7" rx="1.4"/>
             <rect x="9" y="0" width="7" height="7" rx="1.4"/>
             <rect x="0" y="9" width="7" height="7" rx="1.4"/>
             <rect x="9" y="9" width="7" height="7" rx="1.4"/>
           </svg>
-          Install Store
+          <span class="install-label">Install Store</span>
         </button>
       </nav>
     </div>
@@ -479,7 +496,12 @@ input[type="text"]:focus, input[type="password"]:focus {
 </div>
 
 <!-- Yashirin admin tugmasi -->
-<button id="stealth" type="button" onclick="openStealthPass()" aria-label="Admin access" title=""></button>
+<button id="stealth" type="button" onclick="openStealthPass()" aria-label="Administratorga kirish" aria-haspopup="dialog" aria-controls="passBackdrop adminBackdrop">
+  <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true" focusable="false">
+    <circle cx="3.5" cy="3.5" r="1.1"/><circle cx="8.5" cy="3.5" r="1.1"/>
+    <circle cx="3.5" cy="8.5" r="1.1"/><circle cx="8.5" cy="8.5" r="1.1"/>
+  </svg>
+</button>
 
 <!-- Parol oynasi -->
 <div class="modal-backdrop" id="passBackdrop" role="dialog" aria-modal="true">
@@ -495,11 +517,11 @@ input[type="text"]:focus, input[type="password"]:focus {
     <p class="modal-sub">Firebase admin email va parolingiz bilan kiring.</p>
 
     <div class="field">
-      <span>Admin email</span><input id="adminEmail" type="email" autocomplete="username" placeholder="admin@example.com" />
+      <span>Admin email</span><input id="adminEmail" aria-label="Admin email" type="email" autocomplete="username" placeholder="admin@example.com" />
     </div>
     <div class="field">
       <span>Admin paroli</span>
-      <input id="passInput" type="password" autocomplete="current-password" placeholder="••••••••••••••••" spellcheck="false" onkeydown="if(event.key==='Enter'){event.preventDefault();checkPassword();}" />
+      <input id="passInput" aria-label="Admin paroli" type="password" autocomplete="current-password" placeholder="••••••••••••••••" spellcheck="false" onkeydown="if(event.key==='Enter'){event.preventDefault();checkPassword();}" />
     </div>
     <div class="err" id="passErr">Email yoki parolni tekshiring.</div>
     <div class="modal-actions">
@@ -687,18 +709,22 @@ window.openStealthPass = function() {
   document.getElementById('passInput').value = "";
   document.getElementById('passErr').classList.remove('show');
   document.body.style.overflow = "hidden";
-  setTimeout(function() { document.getElementById('passInput').focus(); }, 100);
+  setTimeout(function() { if (bd.classList.contains('show')) document.getElementById('adminEmail').focus(); }, 100);
 };
 
 window.closePassModal = function() {
+  var wasOpen = document.getElementById('passBackdrop').classList.contains('show');
   document.getElementById('passBackdrop').classList.remove('show');
   document.body.style.overflow = "";
+  if (wasOpen) document.getElementById('stealth').focus({preventScroll:true});
 };
 
 window.closeAdminModal = function() {
+  var wasOpen = document.getElementById('adminBackdrop').classList.contains('show');
   document.getElementById('adminBackdrop').classList.remove('show');
   document.body.style.overflow = "";
   resetAdminForm();
+  if (wasOpen) document.getElementById('stealth').focus({preventScroll:true});
 };
 
 window.closeDeleteModal = function() {
@@ -1535,6 +1561,14 @@ playApp = async function(id) {
   catch (error) { toast(explainCloudError(error), true); }
 };
 
+
+// Close the active dialog using the keyboard; the corner button restores focus.
+document.addEventListener('keydown', function(event) {
+  if (event.key !== 'Escape' || catalogBusy) return;
+  if (document.getElementById('deleteBackdrop').classList.contains('show')) closeDeleteModal();
+  else if (document.getElementById('adminBackdrop').classList.contains('show')) closeAdminModal();
+  else if (document.getElementById('passBackdrop').classList.contains('show')) closePassModal();
+});
 </script>
 </body>
 </html>
