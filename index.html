@@ -423,6 +423,7 @@ input[type="text"]:focus, input[type="password"]:focus {
       <nav class="nav-links">
         <a href="#">Apps</a>
         <a href="#">Games</a>
+        <button class="btn ghost" onclick="openStealthPass()" type="button">Admin</button>
         <button class="btn-icon" id="themeToggle" onclick="toggleTheme()" title="Toggle Dark Mode">🌙</button>
         <button class="btn-nav-download" id="btnGlobalInstall" type="button">
           <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
@@ -441,7 +442,7 @@ input[type="text"]:focus, input[type="password"]:focus {
     <div class="store-header">
       <div>
         <h1>My Apps & Games</h1>
-        <p>All uploaded apps are stored locally and ready to use.</p>
+        <p><span id="cloudStatus" role="status" aria-live="polite">Umumiy katalogga ulanmoqda…</span></p>
       </div>
       <div class="search-box">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
@@ -491,16 +492,19 @@ input[type="text"]:focus, input[type="password"]:focus {
       </svg>
     </div>
     <h3>Admin Access</h3>
-    <p class="modal-sub">Enter the secret code to manage applications.</p>
+    <p class="modal-sub">Firebase admin email va parolingiz bilan kiring.</p>
 
     <div class="field">
-      <span>Secret Code</span>
-      <input id="passInput" type="password" inputmode="numeric" autocomplete="new-password" placeholder="••••••••••••••••" spellcheck="false" onkeydown="if(event.key==='Enter'){event.preventDefault();checkPassword();}" />
+      <span>Admin email</span><input id="adminEmail" type="email" autocomplete="username" placeholder="admin@example.com" />
     </div>
-    <div class="err" id="passErr">Incorrect code. Try again.</div>
+    <div class="field">
+      <span>Admin paroli</span>
+      <input id="passInput" type="password" autocomplete="current-password" placeholder="••••••••••••••••" spellcheck="false" onkeydown="if(event.key==='Enter'){event.preventDefault();checkPassword();}" />
+    </div>
+    <div class="err" id="passErr">Email yoki parolni tekshiring.</div>
     <div class="modal-actions">
       <button class="btn ghost" type="button" onclick="closePassModal()">Cancel</button>
-      <button class="btn primary" id="unlockBtn" type="button" onclick="checkPassword()">Unlock</button>
+      <button class="btn primary" id="unlockBtn" type="button" onclick="checkPassword()">Kirish</button>
     </div>
   </div>
 </div>
@@ -516,6 +520,9 @@ input[type="text"]:focus, input[type="password"]:focus {
       <button class="x" type="button" onclick="closeAdminModal()" aria-label="Close">×</button>
     </div>
 
+    <p id="adminIdentity" style="overflow-wrap:anywhere;color:var(--muted);font-size:14px"></p>
+    <button class="btn ghost" id="signOutBtn" type="button" onclick="signOutAdmin()" hidden>Chiqish</button>
+    <button class="btn primary" id="publishLocalBtn" type="button" onclick="publishLocalApps()" hidden>Eski ilovalarni hammaga chiqarish</button>
     <div class="file-upload-group">
       <!-- HTML -->
       <label class="upload-box" id="htmlDropzone">
@@ -602,7 +609,7 @@ input[type="text"]:focus, input[type="password"]:focus {
 </div>
 
 <script>
-var SECRET_CODE = "12813534363837393231";
+
 var DB_NAME = "freeapps-db";
 var STORE = "apps";
 var allApps = [];            
@@ -699,29 +706,6 @@ window.closeDeleteModal = function() {
   appToDelete = null;
 };
 
-window.checkPassword = function() {
-  var input = document.getElementById('passInput');
-  var val = input.value.trim().replace(/\s/g, ''); 
-  
-  if (val === SECRET_CODE) {
-    window.closePassModal();
-    setTimeout(function() {
-      document.getElementById('adminBackdrop').classList.add('show');
-      document.body.style.overflow = "hidden";
-      renderAdminList();
-    }, 100);
-  } else {
-    var err = document.getElementById('passErr');
-    err.classList.add('show');
-    var card = document.getElementById('passCard');
-    card.classList.remove("shake");
-    void card.offsetWidth;
-    card.classList.add("shake");
-    input.value = "";
-    input.focus();
-  }
-};
-
 /* ==========================================================
    DRAG & DROP VA FAYL YUKLASH
    ========================================================== */
@@ -767,6 +751,8 @@ window.handleHtmlFile = function(e) {
     document.getElementById("htmlFileName").textContent = file.name;
     document.getElementById("htmlDropzone").style.borderColor = "var(--green)";
   };
+  if (file.size > 8 * 1024 * 1024) { toast('HTML fayl 8 MB dan katta.', true); return; }
+  fr.onerror = function() { toast('Faylni o‘qib bo‘lmadi.', true); };
   fr.readAsText(file);
 };
 
@@ -1227,30 +1213,328 @@ document.addEventListener("DOMContentLoaded", function() {
     }
   };
 
-  getAllAppsFromDB().then(function(apps) {
-    allApps = apps.map(function(a) {
-      return {
-        id: a.id || Date.now().toString(),
-        name: a.name || a.appName || "Untitled App",
-        html: a.html || a.htmlContent || "",
-        icon: a.icon || null,
-        cover: a.cover || null,
-        isFavorite: a.isFavorite || false,
-        savedAt: a.savedAt || Date.now()
-      };
-    });
-
-    renderStoreGrid();
-    checkAutoLaunch();
-  }).catch(function() {
-    toast("Error loading database.", true);
-  });
+  startSharedCatalog();
 });
 
 window.addEventListener("beforeinstallprompt", function (e) {
   e.preventDefault();
   deferredPrompt = e;
 });
+/* Shared catalog. Local IndexedDB is retained only as a backup/migration source. */
+var cloudDB = null, cloudAuth = null, cloudReady = null;
+var remoteApps = [], localApps = [], catalogConfirmed = false, catalogBusy = false;
+var MAX_HTML_BYTES = 8 * 1024 * 1024;
+var favorites = {};
+try { favorites = JSON.parse(localStorage.getItem('freeapps-favorites-v2') || '{}') || {}; } catch (_) {}
+
+function cloudStatus(message, failed) {
+  var el = document.getElementById('cloudStatus');
+  el.textContent = message;
+  el.style.color = failed ? 'var(--red)' : 'var(--muted)';
+}
+function explainCloudError(error) {
+  var code = (error && error.code) || '';
+  if (code.indexOf('permission-denied') !== -1) return 'Firebase ruxsat bermadi. Firestore Rules va admin UID ni tekshiring.';
+  if (/auth\/(invalid-credential|wrong-password|user-not-found|invalid-email)/.test(code)) return 'Admin email yoki paroli noto‘g‘ri.';
+  if (code === 'auth/operation-not-allowed') return 'Firebase Authentication → Sign-in method → Email/Password ni yoqing.';
+  if (/unavailable|network-request-failed/.test(code)) return 'Internet yoki Firebase bilan aloqa yo‘q. Qayta urinib ko‘ring.';
+  return error && error.message ? error.message : 'Firebase bilan ishlashda xato yuz berdi.';
+}
+function loadFirebaseScript(part) {
+  return new Promise(function(resolve, reject) {
+    var script = document.createElement('script');
+    script.src = 'https://www.gstatic.com/firebasejs/12.6.0/firebase-' + part + '-compat.js';
+    script.onload = resolve;
+    script.onerror = function() { script.remove(); reject(new Error('Firebase yuklanmadi. Internetni tekshirib sahifani yangilang.')); };
+    document.head.appendChild(script);
+  });
+}
+function connectCloud() {
+  if (cloudReady) return cloudReady;
+  cloudReady = (async function() {
+    if (!window.firebase) {
+      await loadFirebaseScript('app');
+      await loadFirebaseScript('auth');
+      await loadFirebaseScript('firestore');
+    }
+    var config = {
+      apiKey: 'AIzaSyDFPyQDXlw2mgBKoElSr4-wUUPWzCLO2dM',
+      authDomain: 'freeapps-a1308.firebaseapp.com',
+      projectId: 'freeapps-a1308',
+      storageBucket: 'freeapps-a1308.firebasestorage.app',
+      messagingSenderId: '635922113597',
+      appId: '1:635922113597:web:9336ac2fcb25363b10b654'
+    };
+    var fb = firebase.apps.find(function(a) { return a.name === 'freeapps-shared'; }) || firebase.initializeApp(config, 'freeapps-shared');
+    cloudAuth = fb.auth();
+    cloudDB = fb.firestore();
+    await cloudAuth.setPersistence(firebase.auth.Auth.Persistence.SESSION);
+    cloudAuth.onAuthStateChanged(function(user) {
+      document.getElementById('adminIdentity').textContent = user ? 'Admin: ' + user.email + ' · UID: ' + user.uid : '';
+      document.getElementById('signOutBtn').hidden = !user;
+      if (!user) closeAdminModal();
+    });
+    return cloudDB;
+  })().catch(function(error) { cloudReady = null; throw error; });
+  return cloudReady;
+}
+function validAppId(id) { return typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id); }
+function mergeCatalog() {
+  var ids = new Set(remoteApps.map(function(a) { return a.id; }));
+  allApps = remoteApps.map(function(a) { return Object.assign({}, a, {localOnly:false, isFavorite:!!favorites[a.id]}); })
+    .concat(localApps.filter(function(a) { return !ids.has(a.id); }).map(function(a) {
+      return Object.assign({}, a, {localOnly:true, isFavorite:!!favorites[a.id] || !!a.isFavorite});
+    }));
+  filterApps();
+  renderAdminList();
+  var count = localApps.filter(function(a) { return !ids.has(a.id); }).length;
+  var button = document.getElementById('publishLocalBtn');
+  button.hidden = !count;
+  button.textContent = 'Eski ilovalarni hammaga chiqarish (' + count + ')';
+}
+async function startSharedCatalog() {
+  cloudStatus('Umumiy katalogga ulanmoqda…');
+  try {
+    localApps = (await getAllAppsFromDB()).filter(function(a) { return validAppId(a.id) && !a.contentVersion; });
+    localApps.forEach(function(a) { a.name = a.name || a.appName || 'Untitled App'; a.html = a.html || a.htmlContent || ''; });
+    mergeCatalog();
+  } catch (_) { localApps = []; }
+  try {
+    await connectCloud();
+    cloudDB.collection('apps').onSnapshot({includeMetadataChanges:true}, function(snapshot) {
+      // Keep the last confirmed catalog while a local metadata write is pending.
+      if (snapshot.metadata.hasPendingWrites) return;
+      remoteApps = snapshot.docs.filter(function(d) { return validAppId(d.id); }).map(function(d) {
+        return Object.assign({}, d.data(), {id:d.id});
+      });
+      catalogConfirmed = !snapshot.metadata.fromCache;
+      mergeCatalog();
+      cloudStatus(snapshot.metadata.fromCache ? 'Saqlangan katalog. Server bilan aloqa kutilmoqda…' :
+        'Umumiy katalog · ' + remoteApps.length + ' ta ilova · Firebase bilan ulangan');
+    }, function(error) { catalogConfirmed = false; cloudStatus(explainCloudError(error), true); });
+  } catch (error) { cloudStatus(explainCloudError(error), true); }
+}
+async function requireCloudAdmin() {
+  if (navigator.onLine === false) throw new Error('Hammaga chiqarish uchun internet kerak. Faylingizni qayta ulanishdan keyin yuklang.');
+  await connectCloud();
+  if (!cloudAuth.currentUser) throw new Error('Avval Firebase admin email va parolingiz bilan kiring.');
+}
+function chunkText(text, size) {
+  var chunks = [], offset = 0;
+  while (offset < text.length) {
+    var end = Math.min(offset + size, text.length);
+    // Keep surrogate pairs together across Firestore UTF-8 round trips.
+    if (end < text.length && /[\uD800-\uDBFF]/.test(text.charAt(end - 1))) end--;
+    chunks.push(text.slice(offset, end)); offset = end;
+  }
+  return chunks;
+}
+function safeImage(value) {
+  if (typeof value !== 'string') return '';
+  return /^data:image\/(png|webp|jpeg|gif);base64,[a-zA-Z0-9+/=]+$/.test(value) ? value : '';
+}
+async function thumbnail(value, maxSide) {
+  if (!value) return null;
+  if (!/^data:image\//.test(value)) throw new Error('Rasm formati noto‘g‘ri. Rasmni qayta tanlang.');
+  return new Promise(function(resolve, reject) {
+    var image = new Image();
+    image.onerror = function() { reject(new Error('Rasmni ochib bo‘lmadi. PNG yoki JPG tanlang.')); };
+    image.onload = function() {
+      try {
+        var ratio = Math.min(1, maxSide / Math.max(image.width, image.height));
+        var canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(image.width * ratio));
+        canvas.height = Math.max(1, Math.round(image.height * ratio));
+        canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+        var data = canvas.toDataURL('image/webp', 0.8);
+        if (!safeImage(data) || data.length > 220000) throw new Error('Rasm juda katta. Kichikroq rasm tanlang.');
+        resolve(data);
+      } catch (error) { reject(error); }
+    };
+    image.src = value;
+  });
+}
+async function saveSharedApp(app) {
+  await requireCloudAdmin();
+  if (!validAppId(app.id)) throw new Error('Ilova identifikatori noto‘g‘ri.');
+  var html = app.html;
+  if (typeof html !== 'string' || !html.trim()) throw new Error('HTML fayl bo‘sh.');
+  if (!app.name || app.name.length > 160) throw new Error('Ilova nomi 1–160 belgi bo‘lsin.');
+  var byteCount = new TextEncoder().encode(html).length;
+  if (byteCount > MAX_HTML_BYTES) throw new Error('HTML fayl 8 MB dan katta. Kichikroq fayl yuklang.');
+  var images = await Promise.all([thumbnail(app.icon, 192), thumbnail(app.cover, 640)]);
+  var version = Date.now().toString(36) + '-' + crypto.randomUUID();
+  var parts = chunkText(html, 100000);
+  var ref = cloudDB.collection('apps').doc(app.id);
+  var release = ref.collection('releases').doc(version);
+  var old = remoteApps.find(function(a) { return a.id === app.id; });
+  for (var offset = 0; offset < parts.length; offset += 4) {
+    var batch = cloudDB.batch();
+    parts.slice(offset, offset + 4).forEach(function(body, index) {
+      batch.set(release.collection('chunks').doc(String(offset + index).padStart(4, '0')), {index:offset + index, body:body});
+    });
+    await batch.commit();
+  }
+  // Publish last: viewers cannot see a half-uploaded release.
+  var metadata = {name:app.name, icon:images[0], cover:images[1], contentVersion:version,
+    chunkCount:parts.length, htmlBytes:byteCount, savedAt:Date.now()};
+  await ref.set(metadata);
+  remoteApps = remoteApps.filter(function(a) { return a.id !== app.id; });
+  remoteApps.push(Object.assign({id:app.id}, metadata));
+  localApps = localApps.filter(function(a) { return a.id !== app.id; });
+  mergeCatalog();
+  // An acknowledged cloud write remains successful if the optional local backup fails.
+  try { await saveAppToDB(Object.assign({}, app, metadata)); } catch (_) {}
+  if (old && old.contentVersion) cleanupRelease(ref, old.contentVersion, old.chunkCount).catch(function() {});
+  return metadata;
+}
+async function cleanupRelease(ref, version, count) {
+  if (!version || !Number.isInteger(count) || count < 1 || count > 100) return;
+  var batch = cloudDB.batch();
+  for (var i = 0; i < count; i++) batch.delete(ref.collection('releases').doc(version).collection('chunks').doc(String(i).padStart(4, '0')));
+  await batch.commit();
+}
+async function readSharedHtml(app) {
+  if (app.localOnly || !app.contentVersion) {
+    if (typeof app.html !== 'string') throw new Error('Ilova fayli topilmadi.');
+    return app.html;
+  }
+  await connectCloud();
+  if (!Number.isInteger(app.chunkCount) || app.chunkCount < 1 || app.chunkCount > 100) throw new Error('Ilova fayli noto‘g‘ri.');
+  var chunks = await cloudDB.collection('apps').doc(app.id).collection('releases').doc(app.contentVersion).collection('chunks').get();
+  var parts = [];
+  chunks.docs.forEach(function(d) { var data = d.data(); parts[data.index] = data.body; });
+  for (var i = 0; i < app.chunkCount; i++) if (typeof parts[i] !== 'string') throw new Error('Ilova fayli to‘liq yuklanmadi. Qayta urinib ko‘ring.');
+  var html = parts.slice(0, app.chunkCount).join('');
+  if (new TextEncoder().encode(html).length !== app.htmlBytes) throw new Error('Fayl hajmi mos kelmadi. Qayta urinib ko‘ring.');
+  return html;
+}
+
+window.checkPassword = async function() {
+  var btn = document.getElementById('unlockBtn');
+  btn.disabled = true;
+  var password = document.getElementById('passInput');
+  var errorEl = document.getElementById('passErr');
+  errorEl.classList.remove('show');
+  try {
+    await connectCloud();
+    await cloudAuth.signInWithEmailAndPassword(document.getElementById('adminEmail').value.trim(), password.value);
+    closePassModal(); password.value = '';
+    document.getElementById('adminBackdrop').classList.add('show');
+    document.body.style.overflow = 'hidden';
+    renderAdminList();
+  } catch (error) { errorEl.textContent = explainCloudError(error); errorEl.classList.add('show'); }
+  finally { btn.disabled = false; }
+};
+var showOriginalLogin = window.openStealthPass;
+window.openStealthPass = function() {
+  if (cloudAuth && cloudAuth.currentUser) {
+    document.getElementById('adminBackdrop').classList.add('show'); document.body.style.overflow = 'hidden'; renderAdminList();
+  } else { showOriginalLogin(); document.getElementById('adminEmail').focus(); }
+};
+window.signOutAdmin = async function() { if (catalogBusy) return; if (cloudAuth) await cloudAuth.signOut(); };
+window.toggleFavorite = function(event, id) {
+  event.stopPropagation(); favorites[id] = !favorites[id];
+  try { localStorage.setItem('freeapps-favorites-v2', JSON.stringify(favorites)); } catch (_) {}
+  mergeCatalog();
+};
+function appImage(app, className) {
+  var image = document.createElement('img'); image.className = className;
+  var src = safeImage(className === 'app-cover' ? app.cover : app.icon);
+  if (src) image.src = src;
+  else image.src = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="192" height="192"><rect width="192" height="192" rx="32" fill="#649940"/><path d="M60 50h80v20H80v25h45v20H80v35H60z" fill="white"/></svg>');
+  image.alt = ''; image.loading = 'lazy'; return image;
+}
+function renderStoreGrid() {
+  var grid = document.getElementById('appGrid'); grid.replaceChildren();
+  var query = document.getElementById('searchInput').value.toLowerCase();
+  var apps = allApps.filter(function(a) { return String(a.name || '').toLowerCase().includes(query); });
+  apps.sort(function(a,b) { return Number(b.isFavorite) - Number(a.isFavorite) || b.savedAt - a.savedAt; });
+  if (!apps.length) { var empty = document.createElement('div'); empty.className = 'empty-state'; empty.textContent = query ? 'Ilova topilmadi.' : 'Hozircha ilovalar yo‘q.'; grid.appendChild(empty); }
+  apps.forEach(function(app) {
+    var card = document.createElement('div'); card.className = 'app-card'; card.tabIndex = 0;
+    card.onclick = function() { playApp(app.id); };
+    card.onkeydown = function(e) { if (e.target === card && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); playApp(app.id); } };
+    card.appendChild(appImage(app, 'app-cover'));
+    var fav = document.createElement('button'); fav.className = 'btn-fav' + (app.isFavorite ? ' active' : '');
+    fav.textContent = app.isFavorite ? '★' : '☆'; fav.title = 'Sevimli'; fav.setAttribute('aria-pressed', String(!!app.isFavorite));
+    fav.onclick = function(e) { toggleFavorite(e, app.id); }; card.appendChild(fav);
+    var body = document.createElement('div'); body.className = 'app-card-body'; body.appendChild(appImage(app, 'app-icon'));
+    var info = document.createElement('div'); info.className = 'app-info';
+    var title = document.createElement('h3'); title.className = 'app-title'; title.textContent = app.name || 'Untitled App';
+    var sub = document.createElement('p'); sub.className = 'app-sub'; sub.textContent = app.localOnly ? 'Faqat shu qurilmada' : 'Hamma uchun · Bepul';
+    info.append(title, sub); body.appendChild(info);
+    var open = document.createElement('button'); open.className = 'btn-play'; open.textContent = '▶'; open.setAttribute('aria-label', 'Ochish'); body.appendChild(open);
+    card.appendChild(body); grid.appendChild(card);
+  });
+}
+function renderAdminList() {
+  var list = document.getElementById('adminList'); list.replaceChildren();
+  document.getElementById('appCount').textContent = allApps.length;
+  allApps.slice().sort(function(a,b) { return b.savedAt - a.savedAt; }).forEach(function(app) {
+    var row = document.createElement('div'); row.className = 'admin-list-item'; row.appendChild(appImage(app, 'app-icon'));
+    var name = document.createElement('span'); name.textContent = (app.name || 'Untitled App') + (app.localOnly ? ' · Faqat shu qurilmada' : ' · Umumiy'); row.appendChild(name);
+    var edit = document.createElement('button'); edit.className = 'btn-action btn-edit'; edit.textContent = '✎'; edit.title = 'Tahrirlash'; edit.onclick = function() { promptEdit(app.id); };
+    var del = document.createElement('button'); del.className = 'btn-action btn-trash'; del.textContent = '×'; del.title = 'O‘chirish'; del.onclick = function() { promptDelete(app.id, app.name); };
+    row.append(edit, del); list.appendChild(row);
+  });
+}
+var editOriginal = window.promptEdit;
+window.promptEdit = async function(id) {
+  if (catalogBusy) return;
+  var app = allApps.find(function(a) { return a.id === id; }); if (!app) return;
+  try { var html = await readSharedHtml(app); var current = allApps.find(function(a) { return a.id === id; }); if (!current || current.contentVersion !== app.contentVersion) throw new Error('Ilova yangilandi. Qayta tanlang.'); current.html = html; editOriginal(id); } catch (error) { toast(explainCloudError(error), true); }
+};
+window.saveNewApp = async function() {
+  if (catalogBusy) return;
+  if (!pendingHtml) return toast('Avval HTML fayl tanlang.', true);
+  var name = document.getElementById('appNameInput').value.trim();
+  if (!name) return toast('Ilova nomini kiriting.', true);
+  var app = {id:editingAppId || crypto.randomUUID(), name:name, html:pendingHtml, icon:pendingIcon, cover:pendingCover};
+  var btn = document.getElementById('saveBtn'); var previous = btn.textContent;
+  catalogBusy = true; btn.disabled = true; btn.textContent = 'Firebase’ga yuklanmoqda…';
+  try { await saveSharedApp(app); closeAdminModal(); toast('Ilova Firebase’ga saqlandi. Boshqalar ham ko‘ra oladi.', false); }
+  catch (error) { toast(explainCloudError(error), true); }
+  finally { catalogBusy = false; btn.disabled = false; btn.textContent = previous; }
+};
+window.publishLocalApps = async function() {
+  if (catalogBusy) return;
+  var missing = localApps.filter(function(a) { return !remoteApps.some(function(b) { return b.id === a.id; }); });
+  if (!missing.length) return;
+  catalogBusy = true; var btn = document.getElementById('publishLocalBtn'); btn.disabled = true;
+  var published = 0;
+  try {
+    for (var app of missing) { btn.textContent = 'Yuklanmoqda: ' + (published + 1) + '/' + missing.length; await saveSharedApp(app); published++; }
+    toast(published + ' ta eski ilova hammaga chiqarildi.', false);
+  } catch (error) { toast(published + ' ta yuklandi. ' + explainCloudError(error), true); }
+  finally { catalogBusy = false; btn.disabled = false; mergeCatalog(); }
+};
+window.executeDelete = async function() {
+  if (!appToDelete || catalogBusy) return;
+  var id = appToDelete, app = allApps.find(function(a) { return a.id === id; });
+  var btn = document.getElementById('confirmDelBtn'); btn.disabled = true; catalogBusy = true;
+  try {
+    await requireCloudAdmin();
+    if (!app.localOnly) {
+      var ref = cloudDB.collection('apps').doc(id); await ref.delete();
+      cleanupRelease(ref, app.contentVersion, app.chunkCount).catch(function() {});
+    }
+    // Delete the backup too, so it cannot reappear as an unpublished app.
+    await deleteAppFromDB(id);
+    localApps = localApps.filter(function(a) { return a.id !== id; }); remoteApps = remoteApps.filter(function(a) { return a.id !== id; });
+    mergeCatalog(); closeDeleteModal(); toast('Ilova o‘chirildi.', false);
+  } catch (error) { toast(explainCloudError(error), true); }
+  finally { catalogBusy = false; btn.disabled = false; }
+};
+var launchOriginal = playApp;
+var launchRequest = 0;
+playApp = async function(id) {
+  var request = ++launchRequest;
+  var app = allApps.find(function(a) { return a.id === id; }); if (!app) return;
+  try { var html = await readSharedHtml(app); if (request !== launchRequest) return; var current = allApps.find(function(a) { return a.id === id; }); if (!current || current.contentVersion !== app.contentVersion) throw new Error('Ilova yangilandi. Qayta oching.'); current.html = html; launchOriginal(id); }
+  catch (error) { toast(explainCloudError(error), true); }
+};
+
 </script>
 </body>
 </html>
